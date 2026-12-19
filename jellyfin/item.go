@@ -91,23 +91,30 @@ func (j *Jellyfin) usersItemsHandler(w http.ResponseWriter, r *http.Request) {
 				queryparams.Del("ids")
 			}
 
-			// Without an ids filter, return top-level collection items by default.
+			// Without explicit IDs, choose the root result set from the query filters.
 			if !idsRequested {
-				items, err = j.makeJFCollectionRootOverview(r.Context(), reqCtx.User.ID)
-				if err != nil {
-					apierror(w, err.Error(), http.StatusInternalServerError)
-					return
+				// Root-level filters search media items recursively, not the library folders.
+				if hasItemsFilter(queryparams) {
+					items, err = j.getJFItemsAll(r.Context(), reqCtx.User.ID)
+					if err != nil {
+						apierror(w, err.Error(), http.StatusNotFound)
+						return
+					}
+				} else {
+					items, err = j.makeJFCollectionRootOverview(r.Context(), reqCtx.User.ID)
+					if err != nil {
+						apierror(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					if strings.EqualFold(queryparams.Get("recursive"), "true") {
+						allitems, err := j.getJFItemsAll(r.Context(), reqCtx.User.ID)
+						if err != nil {
+							apierror(w, err.Error(), http.StatusNotFound)
+							return
+						}
+						items = append(items, allitems...)
+					}
 				}
-			}
-
-			// With recursive=true and no ids filter, add all media items.
-			if !idsRequested && strings.EqualFold(queryparams.Get("recursive"), "true") {
-				allitems, err := j.getJFItemsAll(r.Context(), reqCtx.User.ID)
-				if err != nil {
-					apierror(w, err.Error(), http.StatusNotFound)
-					return
-				}
-				items = append(items, allitems...)
 			}
 		}
 	}
@@ -494,6 +501,27 @@ func (j *Jellyfin) applyItemsFilter(items []JFItem, queryparams url.Values) []JF
 		}
 	}
 	return resultItems
+}
+
+// hasItemsFilter checks whether the query contains a non-empty item filter,
+// distinguishing filtered media queries from unfiltered root listings.
+func hasItemsFilter(queryparams url.Values) bool {
+	filterParams := []string{
+		"includeItemTypes", "excludeItemTypes", "mediaTypes", "isHd", "is4K",
+		"excludeItemIds", "genreIds", "studioIds", "seriesId", "seasonId",
+		"personIds", "parentIndexNumber", "indexNumber", "nameStartsWith",
+		"nameStartsWithOrGreater", "nameLessThan", "genres", "studios",
+		"officialRatings", "minCommunityRating", "minCriticRating", "minPremiereDate",
+		"maxPremiereDate", "years", "isPlayed", "isFavorite", "filters",
+	}
+	for _, param := range filterParams {
+		for _, value := range queryparams[param] {
+			if value != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // applyItemFilter checks if the item should be included in a result set or not.
