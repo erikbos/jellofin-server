@@ -75,30 +75,24 @@ func (j *Jellyfin) usersItemsHandler(w http.ResponseWriter, r *http.Request) {
 			// Remove parentID as we do not want applyItemsFilter() to act and filter on this later.
 			queryparams.Del("parentId")
 		} else {
-			// No parentID provided. Now it gets interesting.. #observed api behaviour
-			//
-			// Case of:
-			// 1) "ids" filter provided and found items -> we return those items, do not fetch top-level collection items
-			// 2) "ids" did not find any items -> we return top-level collection items, do not apply "ids" filter as it did not find those items
-			// 3) "ids" did not find any items and "recursive=true" is provided -> we return all items recursively
+			// No parentID provided. An explicit ids query must only return matching
+			// items; an empty ids result must not fall back to collection roots.
+			idsRequested := queryparams.Get("ids") != ""
 
-			// (1) Handle provided "ids", we fetch these directly by ID.
-			var itemsFetchedByIDs bool
-			if ids := queryparams.Get("ids"); ids != "" {
+			// Handle provided "ids", fetching these directly by ID.
+			if idsRequested {
+				ids := queryparams.Get("ids")
 				items, err = j.makeJFItemByIDs(r.Context(), reqCtx.User.ID, strings.Split(ids, ","))
 				if err != nil {
 					apierror(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
-				if len(items) > 0 {
-					itemsFetchedByIDs = true
-				}
 				// Remove ids as we do not want applyItemsFilter() to act and filter on this later.
 				queryparams.Del("ids")
 			}
 
-			// (2) Get top-level collection items if no items found by IDs
-			if !itemsFetchedByIDs {
+			// Without an ids filter, return top-level collection items by default.
+			if !idsRequested {
 				items, err = j.makeJFCollectionRootOverview(r.Context(), reqCtx.User.ID)
 				if err != nil {
 					apierror(w, err.Error(), http.StatusInternalServerError)
@@ -106,8 +100,8 @@ func (j *Jellyfin) usersItemsHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			// (3) No items found so far, add all media items recursively
-			if !itemsFetchedByIDs && strings.EqualFold(queryparams.Get("recursive"), "true") {
+			// With recursive=true and no ids filter, add all media items.
+			if !idsRequested && strings.EqualFold(queryparams.Get("recursive"), "true") {
 				allitems, err := j.getJFItemsAll(r.Context(), reqCtx.User.ID)
 				if err != nil {
 					apierror(w, err.Error(), http.StatusNotFound)

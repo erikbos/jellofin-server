@@ -66,10 +66,10 @@ func (n *Normalizer) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 
-		// Strip /emby prefix
-		if strings.HasPrefix(strings.ToLower(path), "/emby/") {
-			path = path[len("/emby"):]
-		}
+		// Removed in 12.0, support for stripping /emby prefix
+		// if strings.HasPrefix(strings.ToLower(path), "/emby/") {
+		// 	path = path[len("/emby"):]
+		// }
 
 		// Remove duplicate slashes
 		for strings.Contains(path, "//") {

@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	serverVersion = "10.11.8"
+	serverVersion = "12.1.0"
 )
 
 // /health

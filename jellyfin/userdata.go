@@ -54,11 +54,13 @@ func (j *Jellyfin) usersPlayedItemsPostHandler(w http.ResponseWriter, r *http.Re
 	}
 	vars := mux.Vars(r)
 	itemID := vars["itemid"]
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, 0, true); err != nil {
+	playstate, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, 0, true)
+	if err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	userData := j.makeJFUserData(reqCtx.User.ID, itemID, playstate)
+	serveJSON(userData, w)
 }
 
 // DELETE /UserPlayedItems/{item}
@@ -74,11 +76,13 @@ func (j *Jellyfin) usersPlayedItemsDeleteHandler(w http.ResponseWriter, r *http.
 	vars := mux.Vars(r)
 	itemID := vars["itemid"]
 
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, 0, false); err != nil {
+	playstate, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, 0, false)
+	if err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	userData := j.makeJFUserData(reqCtx.User.ID, itemID, playstate)
+	serveJSON(userData, w)
 }
 
 // POST /PlayingItems/{itemid}
@@ -100,7 +104,7 @@ func (j *Jellyfin) playingItemsHandler(w http.ResponseWriter, r *http.Request) {
 
 	j.sessionTable.UpdateStatus(reqCtx.User.ID, reqCtx.Token.DeviceID, itemID, false)
 
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, 0, false); err != nil {
+	if _, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, 0, false); err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
@@ -130,7 +134,7 @@ func (j *Jellyfin) playingItemsProgressHandler(w http.ResponseWriter, r *http.Re
 
 	j.sessionTable.UpdateStatus(reqCtx.User.ID, reqCtx.Token.DeviceID, itemID, false)
 
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, positionTicks, false); err != nil {
+	if _, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, positionTicks, false); err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
@@ -160,7 +164,7 @@ func (j *Jellyfin) playingItemsDeleteHandler(w http.ResponseWriter, r *http.Requ
 
 	j.sessionTable.UpdateStatus(reqCtx.User.ID, reqCtx.Token.DeviceID, itemID, false)
 
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, positionTicks, false); err != nil {
+	if _, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, itemID, positionTicks, false); err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
@@ -185,7 +189,7 @@ func (j *Jellyfin) sessionsPlayingHandler(w http.ResponseWriter, r *http.Request
 
 	// log.Printf("\nsessionsPlayingHandler UserID: %s, ItemId: %s, Progress: %d seconds\n\n",
 	// 	reqCtx.User.ID, request.ItemId, request.PositionTicks/TicsToSeconds)
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, request.ItemId, request.PositionTicks, false); err != nil {
+	if _, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, request.ItemId, request.PositionTicks, false); err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
@@ -210,7 +214,7 @@ func (j *Jellyfin) sessionsPlayingProgressHandler(w http.ResponseWriter, r *http
 
 	// log.Printf("\nsessionsPlayingProgressHandler UserID: %s, ItemId: %s, Progress: %d seconds\n\n",
 	// 	reqCtx.User.ID, request.ItemId, request.PositionTicks/TicsToSeconds)
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, request.ItemId, request.PositionTicks, false); err != nil {
+	if _, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, request.ItemId, request.PositionTicks, false); err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
@@ -236,14 +240,14 @@ func (j *Jellyfin) sessionsPlayingStoppedHandler(w http.ResponseWriter, r *http.
 
 	// log.Printf("\nsessionsPlayingStoppedHandler UserID: %s, ItemId: %s, Progress: %d seconds, canSeek: %t\n\n",
 	// 	reqCtx.User.ID, request.ItemId, request.PositionTicks/TicsToSeconds, request.CanSeek)
-	if err := j.userDataUpdate(r.Context(), reqCtx.User.ID, request.ItemId, request.PositionTicks, false); err != nil {
+	if _, err := j.userDataUpdate(r.Context(), reqCtx.User.ID, request.ItemId, request.PositionTicks, false); err != nil {
 		apierror(w, ErrFailedToUpdateUserData, http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (j *Jellyfin) userDataUpdate(ctx context.Context, userID, itemID string, positionTicks int64, markAsWatched bool) (err error) {
+func (j *Jellyfin) userDataUpdate(ctx context.Context, userID, itemID string, positionTicks int64, markAsWatched bool) (*model.UserData, error) {
 	var duration int64
 	if _, item := j.collections.GetItemByID(trimPrefix(itemID)); item != nil {
 		duration = int64(item.Duration().Seconds())
@@ -277,7 +281,10 @@ func (j *Jellyfin) userDataUpdate(ctx context.Context, userID, itemID string, po
 		playstate.Played = false
 	}
 
-	return j.repo.UpdateUserData(ctx, userID, trimPrefix(itemID), playstate)
+	if err := j.repo.UpdateUserData(ctx, userID, trimPrefix(itemID), playstate); err != nil {
+		return nil, err
+	}
+	return playstate, nil
 }
 
 // POST /UserFavoriteItems/{item}
@@ -340,7 +347,7 @@ func (j *Jellyfin) userFavoriteItemsDeleteHandler(w http.ResponseWriter, r *http
 func (j *Jellyfin) makeJFUserData(userID, itemID string, p *model.UserData) (response *JFUserData) {
 	response = &JFUserData{
 		Key:    userID + "/" + itemID,
-		ItemID: "00000000000000000000000000000000",
+		ItemID: itemID,
 	}
 	if p != nil {
 		response.IsFavorite = p.Favorite
